@@ -1,0 +1,120 @@
+// Web page parts for the fogger. Kept out of fogger.ino because the Arduino
+// IDE can mistake the JavaScript in here for sketch code.
+#pragma once
+
+const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#10151b"><title>Fogger</title><style>
+:root{--bg:#10151b;--panel:#19212a;--line:#303c49;--text:#edf2f6;--dim:#a3b1be;--lamp:#8fa3b5;--ok:#5bd08a;--bad:#ff8a75;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
+main{max-width:860px;margin:0 auto;padding:16px 16px 40px}
+header{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 12px}
+a{color:var(--text)}header a{display:inline-flex;align-items:center;min-height:44px}
+p{margin:0 0 12px}.dim{color:var(--dim)}
+.status{display:flex;flex-wrap:wrap;gap:4px 20px;color:var(--dim);font-size:14px;margin-bottom:16px}
+.status span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:8px}
+.status .ok::before{background:var(--ok)}.status .bad::before{background:var(--bad)}
+.cols{display:grid;gap:16px}
+@media(min-width:740px){.cols{grid-template-columns:1fr 1fr}}
+section{background:var(--panel);border-radius:16px;padding:20px 16px}
+button,.seg span{font:inherit;color:var(--text);background:#26313d;border:1px solid var(--line);border-radius:10px;min-height:46px;padding:8px 12px;cursor:pointer}
+button:active{filter:brightness(1.25)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid #fff;outline-offset:2px}
+.fog{display:block;position:relative;width:196px;height:196px;margin:4px auto 20px;padding:0;border:0;border-radius:50%;
+background:radial-gradient(circle at 50% 35%,#33414f,#202a34);box-shadow:0 0 46px -10px var(--lamp);transition:box-shadow .4s}
+.fog:disabled{opacity:1}
+.fog b{display:block;font-size:32px;line-height:1.2}.fog small{color:var(--dim);font-size:15px;font-variant-numeric:tabular-nums}
+.fog svg{position:absolute;inset:0;transform:rotate(-90deg)}
+.fog circle{fill:none;stroke-width:5;stroke:var(--line)}.fog .run{stroke:#fff;stroke-dasharray:100 200;stroke-dashoffset:101}
+.seg{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;border:0;padding:0;margin:0 0 12px}
+.seg label{position:relative}.seg input{position:absolute;opacity:0;inset:0}
+.seg span{display:grid;place-items:center;padding:0}
+.seg input:checked+span{background:var(--text);color:var(--bg);font-weight:600}
+.seg input:focus-visible+span{outline:3px solid #fff;outline-offset:2px}
+.wide{width:100%}
+.swatches{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;margin-bottom:20px}
+.swatches button{min-height:0;padding:0;aspect-ratio:1;border-radius:50%;border:0;background:var(--c)}
+.swatches [aria-pressed=true]{box-shadow:0 0 0 3px var(--panel),0 0 0 6px #fff}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:20px}
+.row:last-child{margin-bottom:0}.row [aria-pressed=true]{background:var(--text);color:var(--bg);font-weight:600}
+#msg{min-height:24px;margin:12px 0 0;color:var(--bad)}
+label.f{display:block;margin-bottom:16px;color:var(--dim);font-size:14px}
+label.f input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16px system-ui,sans-serif;color:var(--text);background:var(--bg);border:1px solid #5a6a7a;border-radius:10px}
+.go{width:100%;background:var(--text);color:var(--bg);font-weight:600}
+</style></head><body><main>
+)HTML";
+
+const char HOME_TOP[] PROGMEM = R"HTML(<header><h1>Fogger</h1><a href="/wifi">Settings</a></header>
+<div class="status"><span id="wifi">Checking</span><span id="mqtt">MQTT</span></div>
+<div class="cols"><section><h2>Fog</h2>
+<button class="fog" id="fog"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="47"/><circle class="run" id="ring" cx="50" cy="50" r="47" pathLength="100"/></svg>
+<b id="fogText">Fog</b><small id="fogTime">2 seconds</small></button>
+<fieldset class="seg" id="times" aria-label="Fog length">
+<label><input type="radio" name="t" value="500"><span>0.5 s</span></label>
+<label><input type="radio" name="t" value="1000"><span>1 s</span></label>
+<label><input type="radio" name="t" value="2000" checked><span>2 s</span></label>
+<label><input type="radio" name="t" value="3000"><span>3 s</span></label>
+<label><input type="radio" name="t" value="5000"><span>5 s</span></label></fieldset>
+<button class="wide" id="off">Send fog off</button></section>
+<section><h2>Lights<span class="dim" id="lightName"></span></h2>
+)HTML";
+
+const char HOME_END[] PROGMEM = R"HTML(</section></div><p id="msg" role="status"></p>
+<script>
+const $=id=>document.getElementById(id),lights=[...document.querySelectorAll('[data-code]')];
+let busy=false;
+async function send(url){
+  try{const r=await fetch(url,{method:'POST'});if(!r.ok)throw 0;$('msg').textContent='';return true}
+  catch(e){$('msg').textContent="The fogger didn't answer. Check that you're on the same Wi-Fi.";return false}
+}
+function showLight(code){
+  let name='',lamp='';
+  for(const b of lights){
+    if(b.dataset.step)continue;
+    const on=+b.dataset.code===code;b.setAttribute('aria-pressed',on);
+    if(on){name=': '+b.dataset.name;lamp=b.style.getPropertyValue('--c')}
+  }
+  $('lightName').textContent=name;
+  document.body.style.setProperty('--lamp',lamp||'#8fa3b5');
+}
+for(const b of lights)b.onclick=async()=>{
+  if(await send('/light?code='+b.dataset.code)&&!b.dataset.step)showLight(+b.dataset.code);
+};
+const chosen=()=>+document.querySelector('[name=t]:checked').value;
+const words=ms=>ms/1000+(ms===1000?' second':' seconds');
+$('times').onchange=()=>{if(!busy)$('fogTime').textContent=words(chosen())};
+$('off').onclick=()=>send('/fogoff');
+$('fog').onclick=async()=>{
+  if(busy)return;
+  const ms=chosen();setBusy(true);
+  if(!await send('/fog?ms='+ms)){setBusy(false);return}
+  $('ring').animate([{strokeDashoffset:0},{strokeDashoffset:101}],ms);
+  const end=Date.now()+ms;
+  $('fogText').textContent='Fogging';
+  const tick=setInterval(()=>{
+    const left=end-Date.now();
+    if(left>0)$('fogTime').textContent=(left/1000).toFixed(1)+' s left';
+    else{$('fogText').textContent='Stopping';$('fogTime').textContent='one moment'}
+    // The fogger spends about 2 more seconds repeating the off signal
+    if(left<-2000){clearInterval(tick);setBusy(false);refresh()}
+  },100);
+};
+function setBusy(b){
+  busy=b;for(const x of document.querySelectorAll('button'))x.disabled=b;
+  if(!b){$('fogText').textContent='Fog';$('fogTime').textContent=words(chosen())}
+}
+function pill(id,text,cls){$(id).textContent=text;$(id).className=cls}
+async function refresh(){
+  if(busy||document.hidden)return;
+  try{
+    const s=await(await fetch('/status',{signal:AbortSignal.timeout(6000)})).json();
+    if(busy)return;
+    pill('wifi',s.wifi==='online'?s.network+' ('+s.rssi+' dBm)':s.wifi==='hotspot'?'Setup hotspot':'Connecting to Wi-Fi',s.wifi==='online'?'ok':'');
+    pill('mqtt','MQTT '+s.mqtt,s.mqtt==='connected'?'ok':s.mqtt==='off'?'':'bad');
+    showLight(s.light);
+  }catch(e){if(!busy)pill('wifi','Fogger not responding','bad')}
+}
+refresh();setInterval(refresh,5000);
+</script></main></body></html>)HTML";
