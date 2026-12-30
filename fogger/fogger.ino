@@ -745,7 +745,7 @@ void handlePage() {
   server.send(200, "text/html", "");
   server.sendContent_P(PAGE_HEAD);
   server.sendContent("<header><h1>" + escapeHtml(nameInfo.name) +
-                     "</h1><a href='/wifi'>Settings</a></header>");
+                     "</h1>");
   server.sendContent_P(HOME_TOP);
   const int count = sizeof(BUTTONS) / sizeof(BUTTONS[0]);
   String html = F("<div class='swatches'>");
@@ -816,14 +816,14 @@ void handleWifiPage() {
   page += F(".local<br>MQTT topics start with: ");
   page += slug;
   page += F("/</p><button class='go'>Save name</button></form></section>"
-            "<section><h2>Wi-Fi</h2><form method='post' action='/wifi'>"
+            "<section id='wifi'><h2>Wi-Fi</h2><form method='post' action='/wifi'>"
             "<label class='f'>Network name (2.4 GHz)<input name='name' maxlength='32' "
             "required autocapitalize='none' autocorrect='off' value='");
   page += escapeHtml(wifi.name);
   page += F("'></label><label class='f'>Password (blank if none)<input name='password' "
             "maxlength='63' autocapitalize='none' autocorrect='off'></label>"
             "<button class='go'>Save and connect</button></form></section>"
-            "<section><h2>MQTT <span class='dim'>");
+            "<section id='mqtt'><h2>MQTT <span class='dim'>");
   page += mqtt.connected() ? F("connected")
           : mqttInfo.host[0] ? F("not connected") : F("off");
   page += F("</span></h2><form method='post' action='/mqtt'>"

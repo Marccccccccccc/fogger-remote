@@ -13,8 +13,11 @@ header{display:flex;align-items:center;justify-content:space-between;margin-bott
 h1{font-size:22px;margin:0}h2{font-size:17px;margin:0 0 12px}
 a{color:var(--text)}header a{display:inline-flex;align-items:center;min-height:44px}
 p{margin:0 0 12px}.dim{color:var(--dim)}
-.status{display:flex;flex-wrap:wrap;gap:4px 20px;color:var(--dim);font-size:14px;margin-bottom:16px}
-.status span::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:8px}
+.status{display:flex;flex-wrap:wrap;gap:0 20px;color:var(--dim);font-size:14px;margin:-8px 0 6px}
+.status a{display:inline-flex;align-items:center;min-height:44px;color:inherit;text-decoration:none}.status a:hover{color:var(--text)}
+.gear{justify-content:center;width:44px;margin-right:-10px}.gear svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linejoin:round}
+section:target{outline:2px solid var(--text);scroll-margin-top:16px}
+.status a::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--dim);margin-right:8px}
 .status .ok::before{background:var(--ok)}.status .bad::before{background:var(--bad)}
 .cols{display:grid;gap:16px}
 @media(min-width:740px){.cols{grid-template-columns:1fr 1fr}}
@@ -51,7 +54,8 @@ label.f input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16p
 </style></head><body><main>
 )HTML";
 
-const char HOME_TOP[] PROGMEM = R"HTML(<div class="status"><span id="wifi">Checking</span><span id="mqtt">MQTT</span></div>
+const char HOME_TOP[] PROGMEM = R"HTML(<a class="gear" href="/wifi" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-2.9-1.09l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0-1.17-2.8H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.09-2.9l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 2.8-1.17V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 2.9 1.09l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0 1.17 2.8H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></a></header>
+<div class="status"><a id="wifi" href="/wifi#wifi">Checking</a><a id="mqtt" href="/wifi#mqtt">MQTT</a></div>
 <div class="cols"><section><h2>Fog</h2>
 <button class="fog" id="fog"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="47"/><circle class="run" id="ring" cx="50" cy="50" r="47" pathLength="100"/></svg>
 <b id="fogText">Fog</b><small id="fogTime">2 seconds</small></button>
