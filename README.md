@@ -101,3 +101,23 @@ can't set off the fog.
 
 There is no login on the web page. Anyone on the same network can run the fogger,
 so don't expose it to the internet.
+
+### TLS
+
+Tick **Use TLS encryption** on the Settings page. The port changes to 8883. Then
+choose how the fogger checks that it is talking to your broker:
+
+- **CA certificate:** paste the certificate that signed your broker's. The broker
+  field must hold the host name that is in the broker's certificate, and the
+  fogger needs internet access to get the time.
+- **SHA-1 fingerprint:** works with an IP address and without internet, but must be
+  updated whenever the broker's certificate changes. To get it:
+
+  ```bash
+  openssl s_client -connect BROKER:8883 </dev/null | openssl x509 -noout -fingerprint -sha1
+  ```
+- **Blank:** encrypted, but anyone who can impersonate the broker could read the
+  password and send commands.
+
+Client certificates are not supported. The web page itself has no TLS, so set this
+up on a network you trust: the MQTT password is sent to the fogger unencrypted.

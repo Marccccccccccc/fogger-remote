@@ -50,7 +50,9 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:9px 16px;margin:0;font-size:1
 dt{color:var(--dim)}dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #msg{min-height:24px;margin:12px 0 0;color:var(--bad)}
 label.f{display:block;margin-bottom:16px;color:var(--dim);font-size:14px}
-label.f input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16px system-ui,sans-serif;color:var(--text);background:var(--bg);border:1px solid #5a6a7a;border-radius:10px}
+label.f input,label.f textarea{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16px system-ui,sans-serif;color:var(--text);background:var(--bg);border:1px solid #5a6a7a;border-radius:10px}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;margin-bottom:12px}.check input{width:22px;height:22px;accent-color:var(--ok)}
+label.f textarea{font:13px/1.4 ui-monospace,monospace;resize:vertical}
 .go{width:100%;background:var(--text);color:var(--bg);font-weight:600}
 </style></head><body><main>
 )HTML";
@@ -141,7 +143,8 @@ function showInfo(s){
     ['Wi-Fi reconnects',Math.max(0,s.wifiJoins-1)],['Last Wi-Fi drop',s.lastDrop?span(s.uptime-s.lastDrop)+' ago':'none'],
     ['Running for',span(s.uptime)],['Fog bursts',s.fogCount],['Total fog time',(s.fogMs/1000).toFixed(1)+' s']];
   rows.push(['MQTT',s.mqtt]);
-  if(s.broker)rows.push(['MQTT broker',s.broker],['MQTT reconnects',Math.max(0,s.mqttJoins-1)],['Last MQTT command',s.lastCommand||'none']);
+  if(s.broker)rows.push(['MQTT broker',s.broker],['MQTT security',s.security],['MQTT reconnects',Math.max(0,s.mqttJoins-1)],['Last MQTT command',s.lastCommand||'none']);
+  if(s.problem&&s.mqtt!=='connected')rows.push(['MQTT problem',s.problem]);
   rows.push(['Free memory',(s.memory/1024).toFixed(1)+' KB'],['Last restart',s.restart],['MAC address',s.mac],['Sketch built',s.built]);
   $('info').replaceChildren(...rows.flatMap(([k,v])=>{
     const t=document.createElement('dt'),d=document.createElement('dd');t.textContent=k;d.textContent=v;return[t,d]}));

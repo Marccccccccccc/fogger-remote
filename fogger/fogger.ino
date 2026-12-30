@@ -26,6 +26,9 @@
 #include <DNSServer.h>
 #include <EEPROM.h>
 #include <PubSubClient.h>
+#include <WiFiClientSecure.h>
+#include <memory>
+#include <time.h>
 #include "web_pages.h"
 
 // ---- Settings ----
@@ -62,6 +65,7 @@ const unsigned long RETRY_MS = 60000;    // hotspot on: how often to retry Wi-Fi
 const unsigned long RETRY_TRY_MS = 15000;  // and how long each retry lasts
 
 const unsigned long MQTT_RETRY_MS = 30000;
+const unsigned long TLS_RETRY_MS = 60000;  // a failed TLS try holds up the web page longer
 const unsigned long INFO_MS = 60000;  // how often to send signal etc. to MQTT
 const unsigned long MQTT_SETTLE_MS = 2000;  // ignore commands just after joining
 
@@ -207,17 +211,63 @@ void updateSlug() {
   if (!slug.length()) slug = "fogger";
 }
 
+// check is a CA certificate, a SHA-1 fingerprint, or blank. It is big, so it
+// stays in flash and is only read when needed.
+struct TlsInfo {
+  uint32_t magic;
+  uint8_t on;
+  char check[2401];
+};
+
+const uint32_t TLS_MAGIC = 0xF0661E04;
+const int TLS_ADDRESS = NAME_ADDRESS + sizeof(NameInfo);
+const int SETTINGS_SIZE = TLS_ADDRESS + sizeof(TlsInfo);
+bool tlsOn = false;
+
+String loadTls() {
+  EEPROM.begin(SETTINGS_SIZE);
+  String check;
+  {
+    const TlsInfo *saved = (const TlsInfo *)(EEPROM.getConstDataPtr() + TLS_ADDRESS);
+    tlsOn = saved->magic == TLS_MAGIC && saved->on == 1;
+    if (saved->magic == TLS_MAGIC) check = saved->check;
+  }
+  EEPROM.end();
+  return check;
+}
+
+bool saveWifi(const String &name, const String &password) {
+  memset(&wifi, 0, sizeof(wifi));
+  wifi.magic = WIFI_MAGIC;
+  strlcpy(wifi.name, name.c_str(), sizeof(wifi.name));
+  strlcpy(wifi.password, password.c_str(), sizeof(wifi.password));
+  EEPROM.begin(SETTINGS_SIZE);
+  EEPROM.put(0, wifi);
+  return EEPROM.end();
+}
+
 bool saveName(const String &name) {
   memset(&nameInfo, 0, sizeof(nameInfo));
   nameInfo.magic = NAME_MAGIC;
   strlcpy(nameInfo.name, name.c_str(), sizeof(nameInfo.name));
   updateSlug();
+  EEPROM.begin(SETTINGS_SIZE);
   EEPROM.put(NAME_ADDRESS, nameInfo);
-  return EEPROM.commit();
+  return EEPROM.end();
+}
+
+bool saveTls(bool on, const String &check) {
+  std::unique_ptr<TlsInfo> info(new TlsInfo());
+  info->magic = TLS_MAGIC;
+  info->on = on;
+  strlcpy(info->check, check.c_str(), sizeof(info->check));
+  EEPROM.begin(SETTINGS_SIZE);
+  EEPROM.put(TLS_ADDRESS, *info);
+  return EEPROM.end();
 }
 
 void loadSettings() {
-  EEPROM.begin(sizeof(WifiInfo) + sizeof(MqttInfo) + sizeof(NameInfo));
+  EEPROM.begin(SETTINGS_SIZE);
   EEPROM.get(NAME_ADDRESS, nameInfo);
   if (nameInfo.magic != NAME_MAGIC) {
     memset(&nameInfo, 0, sizeof(nameInfo));
@@ -238,15 +288,7 @@ void loadSettings() {
     strlcpy(mqttInfo.user, MQTT_USER, sizeof(mqttInfo.user));
     strlcpy(mqttInfo.password, MQTT_PASSWORD, sizeof(mqttInfo.password));
   }
-}
-
-bool saveWifi(const String &name, const String &password) {
-  memset(&wifi, 0, sizeof(wifi));
-  wifi.magic = WIFI_MAGIC;
-  strlcpy(wifi.name, name.c_str(), sizeof(wifi.name));
-  strlcpy(wifi.password, password.c_str(), sizeof(wifi.password));
-  EEPROM.put(0, wifi);
-  return EEPROM.commit();
+  EEPROM.end();
 }
 
 bool saveMqtt(const String &host, uint16_t port, const String &user,
@@ -257,8 +299,9 @@ bool saveMqtt(const String &host, uint16_t port, const String &user,
   strlcpy(mqttInfo.host, host.c_str(), sizeof(mqttInfo.host));
   strlcpy(mqttInfo.user, user.c_str(), sizeof(mqttInfo.user));
   strlcpy(mqttInfo.password, password.c_str(), sizeof(mqttInfo.password));
+  EEPROM.begin(SETTINGS_SIZE);
   EEPROM.put(MQTT_ADDRESS, mqttInfo);
-  return EEPROM.commit();
+  return EEPROM.end();
 }
 
 // ---- Fogger signal ----
@@ -385,6 +428,26 @@ String sentLight;  // light state last sent to MQTT
 unsigned long mqttLastTry = 0;
 unsigned long mqttJoined = 0;
 bool mqttTryNow = true;
+String mqttProblem;  // why the last try failed, for the web page
+
+// Only created while TLS is on, it needs a lot of memory
+BearSSL::WiFiClientSecure *tlsNet = nullptr;
+BearSSL::X509List *tlsCa = nullptr;
+bool tlsChecked = false;    // is the broker's identity checked?
+bool tlsSizeKnown = false;  // has the broker been asked for small packets?
+
+// Certificates have dates, so checking one needs the time from the internet
+bool waitingForClock() {
+  return tlsCa && time(nullptr) < 1700000000;
+}
+
+const char *mqttStatus() {
+  if (mqtt.connected()) return "connected";
+  if (mqttInfo.host[0] == 0) return "off";
+  if (waitingForClock()) return "waiting for the time";
+  return "not connected";
+}
+
 
 String escapeJson(const char *text) {
   String out;
@@ -516,12 +579,36 @@ void onMqtt(char *topicChars, byte *payload, unsigned int length) {
   }
 }
 
+// Run at power-up and after the MQTT settings change
 void setupMqtt() {
+  mqtt.setClient(mqttNet);
+  delete tlsNet;
+  delete tlsCa;
+  tlsNet = nullptr;
+  tlsCa = nullptr;
+  tlsSizeKnown = false;
+  mqttProblem = "";
   mqttNet.setTimeout(2000);  // a missing broker must not stall the web page
-  mqtt.setSocketTimeout(2);
+  mqtt.setSocketTimeout(tlsOn ? 5 : 2);
   mqtt.setKeepAlive(30);
   mqtt.setCallback(onMqtt);
+
+  String check = loadTls();
+  if (!tlsOn) return;
+  tlsNet = new BearSSL::WiFiClientSecure();
+  tlsChecked = check.length() > 0;
+  if (check.startsWith("-----BEGIN")) {
+    tlsCa = new BearSSL::X509List(check.c_str());
+    tlsNet->setTrustAnchors(tlsCa);
+    configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+  } else if (check.length()) {
+    tlsNet->setFingerprint(check.c_str());
+  } else {
+    tlsNet->setInsecure();
+  }
+  mqtt.setClient(*tlsNet);
 }
+
 
 // Called only while Wi-Fi is up
 void updateMqtt() {
@@ -532,17 +619,28 @@ void updateMqtt() {
     return;
   }
   if (mqttInfo.host[0] == 0) return;  // MQTT is off
-  if (!mqttTryNow && millis() - mqttLastTry < MQTT_RETRY_MS) return;
+  if (waitingForClock()) return;
+  if (!mqttTryNow && millis() - mqttLastTry < (tlsOn ? TLS_RETRY_MS : MQTT_RETRY_MS)) return;
   mqttTryNow = false;
 
   String id = "fogger-" + String(ESP.getChipId(), HEX);
   const char *user = mqttInfo.user[0] ? mqttInfo.user : nullptr;
   const char *password = user ? mqttInfo.password : nullptr;
   mqtt.setServer(mqttInfo.host, mqttInfo.port);
+  if (tlsNet) {
+    tlsNet->setTimeout(5000);
+    if (!tlsSizeKnown) {
+      // Small packets save about 15 KB of memory, if the broker agrees to them
+      bool small = tlsNet->probeMaxFragmentLength(mqttInfo.host, mqttInfo.port, 1024);
+      tlsNet->setBufferSizes(small ? 1024 : 16384, 512);
+    }
+  }
   // The broker announces "offline" for us if the fogger disappears
   String status = topicFor("status");
   if (mqtt.connect(id.c_str(), user, password, status.c_str(), 0, true, "offline")) {
     Serial.println("MQTT: connected");
+    mqttProblem = "";
+    tlsSizeKnown = true;
     mqttJoins++;
     mqtt.publish(status.c_str(), "online", true);
     mqtt.subscribe(topicFor("fog/set").c_str());
@@ -553,7 +651,13 @@ void updateMqtt() {
     sentLight = "";
     mqttJoined = millis();
   } else {
-    Serial.printf("MQTT: failed, code %d\n", mqtt.state());
+    char tlsError[100] = "";
+    int code = mqtt.state();
+    if (tlsNet && tlsNet->getLastSSLError(tlsError, sizeof(tlsError))) mqttProblem = tlsError;
+    else if (code == 4 || code == 5) mqttProblem = "Wrong user or password";
+    else if (code == -2) mqttProblem = "No answer from the broker";
+    else mqttProblem = "MQTT code " + String(code);
+    Serial.printf("MQTT: failed, %s\n", mqttProblem.c_str());
   }
   mqttLastTry = millis();
 }
@@ -778,7 +882,7 @@ void handleStatus() {
   json += F("\",\"rssi\":");
   json += String(state == ONLINE ? WiFi.RSSI() : 0);
   json += F(",\"mqtt\":\"");
-  json += mqtt.connected() ? F("connected") : mqttInfo.host[0] ? F("not connected") : F("off");
+  json += mqttStatus();
   json += F("\",\"light\":");
   json += String(currentLight);
   json += ",\"effect\":" + String(effect);
@@ -791,6 +895,9 @@ void handleStatus() {
   json += ",\"wifiJoins\":" + String(wifiJoins);
   json += ",\"lastDrop\":" + String(lastDropSeconds);
   json += ",\"broker\":\"" + escapeJson(mqttInfo.host);
+  json += "\",\"security\":\"";
+  json += !tlsOn ? "not encrypted" : tlsChecked ? "TLS, broker checked" : "TLS, broker not checked";
+  json += "\",\"problem\":\"" + escapeJson(mqttProblem.c_str());
   json += "\",\"mqttJoins\":" + String(mqttJoins);
   json += ",\"lastCommand\":\"" + escapeJson(lastCommand.c_str());
   json += "\",\"fogCount\":" + String(fogCount);
@@ -803,10 +910,11 @@ void handleStatus() {
 }
 
 void handleWifiPage() {
-  String page;
-  page.reserve(8000);
-  page = FPSTR(PAGE_HEAD);
-  page += F("<header><h1>Settings</h1><a href='/'>Back to fogger</a></header>"
+  // Sent in pieces, TLS leaves little memory
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html", "");
+  server.sendContent_P(PAGE_HEAD);
+  String page = F("<header><h1>Settings</h1><a href='/'>Back to fogger</a></header>"
             "<div class='cols'><section><h2>Name</h2><form method='post' action='/name'>"
             "<label class='f'>Give each fogger its own<input name='name' maxlength='24' "
             "required autocorrect='off' value='");
@@ -824,13 +932,13 @@ void handleWifiPage() {
             "maxlength='63' autocapitalize='none' autocorrect='off'></label>"
             "<button class='go'>Save and connect</button></form></section>"
             "<section><h2>MQTT <span class='dim'>");
-  page += mqtt.connected() ? F("connected")
-          : mqttInfo.host[0] ? F("not connected") : F("off");
+  page += mqttStatus();
   page += F("</span></h2><form method='post' action='/mqtt'>"
-            "<label class='f'>Broker IP address (blank turns MQTT off)<input name='host' "
+            "<label class='f'>Broker address (blank turns MQTT off)<input name='host' "
             "maxlength='64' autocapitalize='none' autocorrect='off' value='");
   page += escapeHtml(mqttInfo.host);
-  page += F("'></label><label class='f'>Port<input name='port' type='number' min='1' "
+  server.sendContent(page);
+  page = F("'></label><label class='f'>Port<input id='port' name='port' type='number' min='1' "
             "max='65535' value='");
   page += String(mqttInfo.port);
   page += F("'></label><label class='f'>User (blank if none)<input name='user' "
@@ -838,8 +946,21 @@ void handleWifiPage() {
   page += escapeHtml(mqttInfo.user);
   page += F("'></label><label class='f'>Password (type it again on every save)"
             "<input name='password' type='password' maxlength='64'></label>"
-            "<button class='go'>Save MQTT</button></form></section></div></main></body></html>");
-  server.send(200, "text/html", page);
+            "<label class='check'><input type='checkbox' name='tls' value='1' onchange=\""
+            "let p=document.getElementById('port');"
+            "if(this.checked&&p.value=='1883')p.value=8883;"
+            "else if(!this.checked&&p.value=='8883')p.value=1883\"");
+  String check = loadTls();
+  if (tlsOn) page += F(" checked");
+  page += F(">Use TLS encryption</label><label class='f'>Broker's CA certificate or SHA-1 "
+            "fingerprint (blank: encrypted, but the broker isn't checked)"
+            "<textarea name='check' rows='5' maxlength='2400' spellcheck='false' "
+            "autocapitalize='none'>");
+  server.sendContent(page);
+  if (check.length()) server.sendContent(escapeHtml(check));
+  server.sendContent(F("</textarea></label><button class='go'>Save MQTT</button></form>"
+                       "</section></div></main></body></html>"));
+  server.sendContent("");
 }
 
 void handleWifiSave() {
@@ -888,18 +1009,40 @@ void handleMqttSave() {
   String user = server.arg("user");
   String password = server.arg("password");
   long port = server.arg("port").toInt();
+  bool tls = server.arg("tls") == "1";
+  String check = server.arg("check");
   host.trim();
+  check.replace("\r", "");
+  check.trim();
+  if (check.startsWith("-----BEGIN")) {
+    if (check.length() > 2400 || BearSSL::X509List(check.c_str()).getCount() == 0) {
+      sendMessage(400, F("Not saved"), F("That certificate can't be read. Paste all of it, up "
+                                         "to 2400 characters, with its BEGIN and END lines."));
+      return;
+    }
+  } else if (check.length()) {
+    check.remove(0, check.indexOf('=') + 1);  // openssl prints "Fingerprint=" first
+    check.replace(":", "");
+    check.replace(" ", "");
+    bool valid = check.length() == 40;
+    for (char c : check) valid = valid && isxdigit((uint8_t)c);
+    if (!valid) {
+      sendMessage(400, F("Not saved"), F("A SHA-1 fingerprint has 40 digits, 0-9 and A-F."));
+      return;
+    }
+  }
   if (host.length() > 64 || user.length() > 64 || password.length() > 64 ||
       port < 1 || port > 65535) {
     sendMessage(400, F("Not saved"), F("Port must be 1 to 65535, the rest 64 characters or less"));
     return;
   }
   stopMqtt();  // also makes loop() join the new broker right away
-  if (!saveMqtt(host, port, user, password)) {
+  if (!saveMqtt(host, port, user, password) || !saveTls(tls, check)) {
     sendMessage(500, F("Not saved"), F("Could not save, try again"));
     return;
   }
-  sendMessage(200, F("Saved"), F("The settings page shows whether MQTT connected."));
+  setupMqtt();
+  sendMessage(200, F("Saved"), F("The Details panel on the main page shows whether MQTT connected."));
 }
 
 // Sends a phone's "is there internet?" check to the setup page
