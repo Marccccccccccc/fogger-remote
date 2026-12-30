@@ -816,14 +816,14 @@ void handleWifiPage() {
   page += F(".local<br>MQTT topics start with: ");
   page += slug;
   page += F("/</p><button class='go'>Save name</button></form></section>"
-            "<section id='wifi'><h2>Wi-Fi</h2><form method='post' action='/wifi'>"
+            "<section><h2>Wi-Fi</h2><form method='post' action='/wifi'>"
             "<label class='f'>Network name (2.4 GHz)<input name='name' maxlength='32' "
             "required autocapitalize='none' autocorrect='off' value='");
   page += escapeHtml(wifi.name);
   page += F("'></label><label class='f'>Password (blank if none)<input name='password' "
             "maxlength='63' autocapitalize='none' autocorrect='off'></label>"
             "<button class='go'>Save and connect</button></form></section>"
-            "<section id='mqtt'><h2>MQTT <span class='dim'>");
+            "<section><h2>MQTT <span class='dim'>");
   page += mqtt.connected() ? F("connected")
           : mqttInfo.host[0] ? F("not connected") : F("off");
   page += F("</span></h2><form method='post' action='/mqtt'>"

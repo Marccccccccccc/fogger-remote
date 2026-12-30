@@ -6,6 +6,7 @@ const char PAGE_HEAD[] PROGMEM = R"HTML(<!DOCTYPE html><html lang="en"><head><me
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#10151b"><title>Fogger</title><style>
 :root{--bg:#10151b;--panel:#19212a;--line:#303c49;--text:#edf2f6;--dim:#a3b1be;--lamp:#8fa3b5;--ok:#5bd08a;--bad:#ff8a75;color-scheme:dark}
+html{scroll-behavior:smooth}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 main{max-width:860px;margin:0 auto;padding:16px 16px 40px}
@@ -55,7 +56,7 @@ label.f input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16p
 )HTML";
 
 const char HOME_TOP[] PROGMEM = R"HTML(<a class="gear" href="/wifi" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-2.8 1.17V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-2.9-1.09l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0-1.17-2.8H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.09-2.9l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 2.8-1.17V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 2.9 1.09l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0 1.17 2.8H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></a></header>
-<div class="status"><a id="wifi" href="/wifi#wifi">Checking</a><a id="mqtt" href="/wifi#mqtt">MQTT</a></div>
+<div class="status"><a id="wifi" href="#details">Checking</a><a id="mqtt" href="#details">MQTT</a></div>
 <div class="cols"><section><h2>Fog</h2>
 <button class="fog" id="fog"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="47"/><circle class="run" id="ring" cx="50" cy="50" r="47" pathLength="100"/></svg>
 <b id="fogText">Fog</b><small id="fogTime">2 seconds</small></button>
@@ -77,7 +78,7 @@ const char HOME_END[] PROGMEM = R"HTML(</div><h2>Speed</h2><fieldset class="seg 
 <label><input type="radio" name="s" value="1"><span>Slow</span></label>
 <label><input type="radio" name="s" value="2" checked><span>Normal</span></label>
 <label><input type="radio" name="s" value="3"><span>Fast</span></label></fieldset></section>
-<section><h2>Details</h2><dl id="info"></dl></section></div><p id="msg" role="status"></p>
+<section id="details"><h2>Details</h2><dl id="info"></dl></section></div><p id="msg" role="status"></p>
 <script>
 const $=id=>document.getElementById(id),lights=[...document.querySelectorAll('[data-code]')],effects=[...document.querySelectorAll('[data-effect]')];
 document.title=document.querySelector('h1').textContent;
@@ -139,6 +140,7 @@ function showInfo(s){
   const rows=[['Web address',s.host],['IP address',s.ip],['Wi-Fi signal',online?s.rssi+' dBm, '+signal:'none'],['Wi-Fi channel',s.channel],
     ['Wi-Fi reconnects',Math.max(0,s.wifiJoins-1)],['Last Wi-Fi drop',s.lastDrop?span(s.uptime-s.lastDrop)+' ago':'none'],
     ['Running for',span(s.uptime)],['Fog bursts',s.fogCount],['Total fog time',(s.fogMs/1000).toFixed(1)+' s']];
+  rows.push(['MQTT',s.mqtt]);
   if(s.broker)rows.push(['MQTT broker',s.broker],['MQTT reconnects',Math.max(0,s.mqttJoins-1)],['Last MQTT command',s.lastCommand||'none']);
   rows.push(['Free memory',(s.memory/1024).toFixed(1)+' KB'],['Last restart',s.restart],['MAC address',s.mac],['Sketch built',s.built]);
   $('info').replaceChildren(...rows.flatMap(([k,v])=>{
