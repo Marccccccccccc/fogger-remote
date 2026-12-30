@@ -51,8 +51,7 @@ label.f input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16p
 </style></head><body><main>
 )HTML";
 
-const char HOME_TOP[] PROGMEM = R"HTML(<header><h1>Fogger</h1><a href="/wifi">Settings</a></header>
-<div class="status"><span id="wifi">Checking</span><span id="mqtt">MQTT</span></div>
+const char HOME_TOP[] PROGMEM = R"HTML(<div class="status"><span id="wifi">Checking</span><span id="mqtt">MQTT</span></div>
 <div class="cols"><section><h2>Fog</h2>
 <button class="fog" id="fog"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="47"/><circle class="run" id="ring" cx="50" cy="50" r="47" pathLength="100"/></svg>
 <b id="fogText">Fog</b><small id="fogTime">2 seconds</small></button>
@@ -77,6 +76,7 @@ const char HOME_END[] PROGMEM = R"HTML(</div><h2>Speed</h2><fieldset class="seg 
 <section><h2>Details</h2><dl id="info"></dl></section></div><p id="msg" role="status"></p>
 <script>
 const $=id=>document.getElementById(id),lights=[...document.querySelectorAll('[data-code]')],effects=[...document.querySelectorAll('[data-effect]')];
+document.title=document.querySelector('h1').textContent;
 let busy=false;
 async function send(url){
   try{const r=await fetch(url,{method:'POST'});if(!r.ok)throw 0;$('msg').textContent='';return true}
@@ -132,7 +132,7 @@ function span(s){
 }
 function showInfo(s){
   const signal=s.rssi>-60?'strong':s.rssi>-70?'good':s.rssi>-80?'weak':'very weak',online=s.wifi==='online';
-  const rows=[['IP address',s.ip],['Wi-Fi signal',online?s.rssi+' dBm, '+signal:'none'],['Wi-Fi channel',s.channel],
+  const rows=[['Web address',s.host],['IP address',s.ip],['Wi-Fi signal',online?s.rssi+' dBm, '+signal:'none'],['Wi-Fi channel',s.channel],
     ['Wi-Fi reconnects',Math.max(0,s.wifiJoins-1)],['Last Wi-Fi drop',s.lastDrop?span(s.uptime-s.lastDrop)+' ago':'none'],
     ['Running for',span(s.uptime)],['Fog bursts',s.fogCount],['Total fog time',(s.fogMs/1000).toFixed(1)+' s']];
   if(s.broker)rows.push(['MQTT broker',s.broker],['MQTT reconnects',Math.max(0,s.mqttJoins-1)],['Last MQTT command',s.lastCommand||'none']);

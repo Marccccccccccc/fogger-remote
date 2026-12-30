@@ -17,6 +17,8 @@
 //   fogger/fog/set     milliseconds of fog, e.g. 2000 (5000 max), or OFF
 //   fogger/light/set   a light or effect name, e.g. Red, Strobe or Rainbow
 //   fogger/status      online / offline, sent by the fogger
+// "fogger" is the name set on the /wifi page, so two foggers need two names.
+// Home Assistant finds the fogger by itself once both use the same broker.
 
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
@@ -34,7 +36,9 @@
 const char *WIFI_NAME = "";
 const char *WIFI_PASSWORD = "";
 
-const char *HOTSPOT_NAME = "Fogger-Setup";
+// Sets the web address (http://fogger.local), the hotspot (Fogger-Setup), the
+// MQTT topics and the Home Assistant name
+const char *DEFAULT_NAME = "Fogger";  // 24 characters or less
 const char *HOTSPOT_PASSWORD = "fogger123";  // 8 characters or more
 
 // MQTT broker, saved from the web page the same way. Blank turns MQTT off.
@@ -58,6 +62,7 @@ const unsigned long RETRY_MS = 60000;    // hotspot on: how often to retry Wi-Fi
 const unsigned long RETRY_TRY_MS = 15000;  // and how long each retry lasts
 
 const unsigned long MQTT_RETRY_MS = 30000;
+const unsigned long INFO_MS = 60000;  // how often to send signal etc. to MQTT
 const unsigned long MQTT_SETTLE_MS = 2000;  // ignore commands just after joining
 
 const uint8_t FOG_ON = 0x01, FOG_OFF = 0x03;
@@ -153,6 +158,10 @@ unsigned long uptimeSeconds() {
   return micros64() / 1000000;
 }
 
+// What to go back to when Home Assistant says "on"
+uint8_t lastColor = GREEN;
+int lastEffect = -1;
+
 uint8_t currentLight = 0;  // last color or effect sent, shown on the web page
 
 // ---- Saved settings ----
@@ -178,8 +187,43 @@ const uint32_t MQTT_MAGIC = 0xF0661E02;
 const int MQTT_ADDRESS = sizeof(WifiInfo);  // stored after the Wi-Fi details
 MqttInfo mqttInfo;
 
+struct NameInfo {
+  uint32_t magic;
+  char name[25];
+};
+
+const uint32_t NAME_MAGIC = 0xF0661E03;
+const int NAME_ADDRESS = MQTT_ADDRESS + sizeof(MqttInfo);
+NameInfo nameInfo;
+String slug;  // the name as used in addresses: "Porch Fogger" -> "porch-fogger"
+
+void updateSlug() {
+  slug = "";
+  for (const char *c = nameInfo.name; *c; c++) {
+    if (isalnum((uint8_t)*c)) slug += (char)tolower(*c);
+    else if (slug.length() && !slug.endsWith("-")) slug += '-';
+  }
+  if (slug.endsWith("-")) slug.remove(slug.length() - 1);
+  if (!slug.length()) slug = "fogger";
+}
+
+bool saveName(const String &name) {
+  memset(&nameInfo, 0, sizeof(nameInfo));
+  nameInfo.magic = NAME_MAGIC;
+  strlcpy(nameInfo.name, name.c_str(), sizeof(nameInfo.name));
+  updateSlug();
+  EEPROM.put(NAME_ADDRESS, nameInfo);
+  return EEPROM.commit();
+}
+
 void loadSettings() {
-  EEPROM.begin(sizeof(WifiInfo) + sizeof(MqttInfo));
+  EEPROM.begin(sizeof(WifiInfo) + sizeof(MqttInfo) + sizeof(NameInfo));
+  EEPROM.get(NAME_ADDRESS, nameInfo);
+  if (nameInfo.magic != NAME_MAGIC) {
+    memset(&nameInfo, 0, sizeof(nameInfo));
+    strlcpy(nameInfo.name, DEFAULT_NAME, sizeof(nameInfo.name));
+  }
+  updateSlug();
   EEPROM.get(0, wifi);
   if (wifi.magic != WIFI_MAGIC) {  // nothing saved yet
     memset(&wifi, 0, sizeof(wifi));
@@ -280,14 +324,39 @@ void fogBurst(unsigned long ms) {
 
 void startEffect(int index) {
   effect = index;
+  lastEffect = index;
   effectStep = -1;
   effectHold = 0;  // first step right away
 }
 
 // A plain color or built-in effect replaces whatever is playing
 void pressLight(uint8_t code) {
-  if (code != DIMMER && code != BRIGHTER) effect = -1;
+  if (code != DIMMER && code != BRIGHTER) {
+    effect = -1;
+    if (code != LIGHT_OFF) {
+      lastColor = code;
+      lastEffect = -1;
+    }
+  }
   sendButton(code, 8);
+}
+
+bool lightIsOn() {
+  return effect >= 0 || (currentLight != 0 && currentLight != LIGHT_OFF);
+}
+
+void lightOn() {
+  if (lightIsOn()) return;
+  if (lastEffect >= 0) startEffect(lastEffect);
+  else pressLight(lastColor);
+}
+
+const char *lightName() {
+  if (effect >= 0) return EFFECTS[effect].name;
+  for (const Button &b : BUTTONS) {
+    if (b.code == currentLight) return b.name;
+  }
+  return "Light off";
 }
 
 void updateEffect() {
@@ -311,9 +380,104 @@ void updateEffect() {
 
 WiFiClient mqttNet;
 PubSubClient mqtt(mqttNet);
+unsigned long lastInfo = 0;
+String sentLight;  // light state last sent to MQTT
 unsigned long mqttLastTry = 0;
 unsigned long mqttJoined = 0;
 bool mqttTryNow = true;
+
+String escapeJson(const char *text) {
+  String out;
+  for (; *text; text++) {
+    if (*text == '"' || *text == '\\') out += '\\';
+    if ((uint8_t)*text >= 0x20) out += *text;
+  }
+  return out;
+}
+
+String topicFor(const char *what) {
+  return slug + "/" + what;
+}
+
+// ---- Home Assistant ----
+// Describes each control to Home Assistant's MQTT discovery. The ids come from
+// the chip, so renaming the fogger keeps the same devices and history.
+
+void announce(const char *type, const char *id, const String &settings) {
+  String device = "fogger_" + String(ESP.getChipId(), HEX);
+  String json = "{" + settings;
+  json += ",\"unique_id\":\"" + device + "_" + id;
+  json += "\",\"availability_topic\":\"" + topicFor("status");
+  json += "\",\"device\":{\"identifiers\":[\"" + device;
+  json += "\"],\"name\":\"" + escapeJson(nameInfo.name);
+  json += "\",\"model\":\"Fogger Wi-Fi remote\",\"configuration_url\":\"http://";
+  json += WiFi.localIP().toString() + "/\"}}";
+  String topic = "homeassistant/" + String(type) + "/" + device + "/" + id + "/config";
+  // Sent in pieces, it is bigger than the library's message buffer
+  if (!mqtt.beginPublish(topic.c_str(), json.length(), true)) return;
+  mqtt.print(json);
+  mqtt.endPublish();
+}
+
+void announceButton(const char *id, const char *name, const char *topic, const char *payload) {
+  announce("button", id, "\"name\":\"" + String(name) + "\",\"command_topic\":\"" +
+           topicFor(topic) + "\",\"payload_press\":\"" + payload + "\"");
+}
+
+void announceSensor(const char *id, const char *name, const char *extra) {
+  announce("sensor", id, "\"name\":\"" + String(name) + "\",\"state_topic\":\"" +
+           topicFor("info") + "\",\"value_template\":\"{{ value_json." + id +
+           " }}\",\"entity_category\":\"diagnostic\"" + extra);
+}
+
+void announceAll() {
+  // Colors and effects both go in the light's effect list
+  String light = "\"name\":null,\"command_topic\":\"" + topicFor("light/switch");
+  light += "\",\"state_topic\":\"" + topicFor("light/on");
+  light += "\",\"effect_command_topic\":\"" + topicFor("light/set");
+  light += "\",\"effect_state_topic\":\"" + topicFor("light/state");
+  light += "\",\"effect_list\":[";
+  for (const Button &b : BUTTONS) {
+    if (b.code == DIMMER || b.code == BRIGHTER || b.code == LIGHT_OFF) continue;
+    light += "\"" + String(b.name) + "\",";
+  }
+  for (int i = 0; i < EFFECT_COUNT; i++) {
+    if (i) light += ",";
+    light += "\"" + String(EFFECTS[i].name) + "\"";
+  }
+  light += "]";
+  announce("light", "light", light);
+  announceButton("fog1", "Fog 1 second", "fog/set", "1000");
+  announceButton("fog2", "Fog 2 seconds", "fog/set", "2000");
+  announceButton("fog5", "Fog 5 seconds", "fog/set", "5000");
+  announceButton("fogoff", "Fog off", "fog/set", "OFF");
+  announceButton("dimmer", "Dimmer", "light/set", "Dimmer");
+  announceButton("brighter", "Brighter", "light/set", "Brighter");
+  announceSensor("signal", "Wi-Fi signal", ",\"device_class\":\"signal_strength\","
+                 "\"unit_of_measurement\":\"dBm\",\"state_class\":\"measurement\"");
+  announceSensor("ip", "IP address", "");
+  announceSensor("reconnects", "Wi-Fi reconnects", "");
+  announceSensor("bursts", "Fog bursts", "");
+}
+
+void sendInfo() {
+  String json = "{\"signal\":" + String(WiFi.RSSI());
+  json += ",\"ip\":\"" + WiFi.localIP().toString();
+  json += "\",\"reconnects\":" + String(wifiJoins ? wifiJoins - 1 : 0);
+  json += ",\"bursts\":" + String(fogCount) + "}";
+  mqtt.publish(topicFor("info").c_str(), json.c_str(), true);
+  lastInfo = millis();
+}
+
+void sendLightState() {
+  String now = lightName();
+  if (now == sentLight) return;
+  sentLight = now;
+  mqtt.publish(topicFor("light/state").c_str(), now.c_str(), true);
+  mqtt.publish(topicFor("light/on").c_str(), lightIsOn() ? "ON" : "OFF", true);
+}
+
+// ---- MQTT commands and connection ----
 
 void onMqtt(char *topicChars, byte *payload, unsigned int length) {
   // Copy first, the library reuses this memory
@@ -330,13 +494,16 @@ void onMqtt(char *topicChars, byte *payload, unsigned int length) {
   }
   Serial.printf("MQTT: %s = %s\n", topic.c_str(), value.c_str());
 
-  lastCommand = topic.substring(7) + " = " + value;
+  lastCommand = topic.substring(slug.length() + 1) + " = " + value;
 
-  if (topic == "fogger/fog/set") {
+  if (topic == topicFor("fog/set")) {
     long ms = value.toInt();
     if (ms > 0) fogBurst(ms < 300 ? 500 : ms);
     else if (value == "0" || value.equalsIgnoreCase("off")) fogOff();
-  } else if (topic == "fogger/light/set") {
+  } else if (topic == topicFor("light/switch")) {
+    if (value.equalsIgnoreCase("on")) lightOn();
+    else if (value.equalsIgnoreCase("off")) pressLight(LIGHT_OFF);
+  } else if (topic == topicFor("light/set")) {
     for (const Button &b : BUTTONS) {
       if (value.equalsIgnoreCase(b.name)) {
         pressLight(b.code);
@@ -360,6 +527,8 @@ void setupMqtt() {
 void updateMqtt() {
   if (mqtt.connected()) {
     mqtt.loop();
+    sendLightState();
+    if (millis() - lastInfo > INFO_MS) sendInfo();
     return;
   }
   if (mqttInfo.host[0] == 0) return;  // MQTT is off
@@ -371,13 +540,18 @@ void updateMqtt() {
   const char *password = user ? mqttInfo.password : nullptr;
   mqtt.setServer(mqttInfo.host, mqttInfo.port);
   // The broker announces "offline" for us if the fogger disappears
-  if (mqtt.connect(id.c_str(), user, password, "fogger/status", 0, true, "offline")) {
+  String status = topicFor("status");
+  if (mqtt.connect(id.c_str(), user, password, status.c_str(), 0, true, "offline")) {
     Serial.println("MQTT: connected");
-    mqttJoined = millis();
     mqttJoins++;
-    mqtt.publish("fogger/status", "online", true);
-    mqtt.subscribe("fogger/fog/set");
-    mqtt.subscribe("fogger/light/set");
+    mqtt.publish(status.c_str(), "online", true);
+    mqtt.subscribe(topicFor("fog/set").c_str());
+    mqtt.subscribe(topicFor("light/set").c_str());
+    mqtt.subscribe(topicFor("light/switch").c_str());
+    announceAll();
+    sendInfo();
+    sentLight = "";
+    mqttJoined = millis();
   } else {
     Serial.printf("MQTT: failed, code %d\n", mqtt.state());
   }
@@ -386,7 +560,7 @@ void updateMqtt() {
 
 void stopMqtt() {
   if (mqtt.connected()) {
-    mqtt.publish("fogger/status", "offline", true);
+    mqtt.publish(topicFor("status").c_str(), "offline", true);
     mqtt.disconnect();
   }
   mqttTryNow = true;
@@ -412,9 +586,10 @@ void startHotspot() {
   // Stop searching for the router, it makes the hotspot hard to join
   WiFi.disconnect();
   WiFi.mode(WIFI_AP_STA);
-  WiFi.softAP(HOTSPOT_NAME, HOTSPOT_PASSWORD);
+  String hotspot = String(nameInfo.name) + "-Setup";
+  WiFi.softAP(hotspot, HOTSPOT_PASSWORD);
   dns.start(53, "*", WiFi.softAPIP());  // makes phones offer the setup page
-  Serial.printf("No Wi-Fi. Join %s, open http://", HOTSPOT_NAME);
+  Serial.printf("No Wi-Fi. Join %s, open http://", hotspot.c_str());
   Serial.print(WiFi.softAPIP());
   Serial.println("/wifi");
   state = HOTSPOT;
@@ -443,13 +618,17 @@ void startConnecting() {
   lastBlink = millis();
 }
 
+void startMdns() {
+  MDNS.close();
+  MDNS.begin(slug);
+  MDNS.addService("http", "tcp", 80);
+}
+
 void startOnline() {
   dns.stop();
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
-  MDNS.close();
-  MDNS.begin("fogger");
-  MDNS.addService("http", "tcp", 80);
+  startMdns();
   Serial.print("Connected, open http://");
   Serial.println(WiFi.localIP());
   state = ONLINE;
@@ -524,16 +703,7 @@ String escapeHtml(String s) {
   return s;
 }
 
-String escapeJson(const char *text) {
-  String out;
-  for (; *text; text++) {
-    if (*text == '"' || *text == '\\') out += '\\';
-    if ((uint8_t)*text >= 0x20) out += *text;
-  }
-  return out;
-}
-
-void sendMessage(int code, const __FlashStringHelper *title, const __FlashStringHelper *body) {
+void sendMessage(int code, const __FlashStringHelper *title, const String &body) {
   String page = FPSTR(PAGE_HEAD);
   page += F("<section><h2>");
   page += title;
@@ -574,6 +744,8 @@ void handlePage() {
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html", "");
   server.sendContent_P(PAGE_HEAD);
+  server.sendContent("<header><h1>" + escapeHtml(nameInfo.name) +
+                     "</h1><a href='/wifi'>Settings</a></header>");
   server.sendContent_P(HOME_TOP);
   const int count = sizeof(BUTTONS) / sizeof(BUTTONS[0]);
   String html = F("<div class='swatches'>");
@@ -611,6 +783,7 @@ void handleStatus() {
   json += String(currentLight);
   json += ",\"effect\":" + String(effect);
   json += ",\"speed\":" + String(effectSpeed);
+  json += ",\"host\":\"" + slug + ".local\"";
   json += ",\"ip\":\"" + (state == HOTSPOT ? WiFi.softAPIP() : WiFi.localIP()).toString();
   json += "\",\"mac\":\"" + WiFi.macAddress();
   json += "\",\"channel\":" + String(WiFi.channel());
@@ -631,10 +804,19 @@ void handleStatus() {
 
 void handleWifiPage() {
   String page;
-  page.reserve(7000);
+  page.reserve(8000);
   page = FPSTR(PAGE_HEAD);
   page += F("<header><h1>Settings</h1><a href='/'>Back to fogger</a></header>"
-            "<div class='cols'><section><h2>Wi-Fi</h2><form method='post' action='/wifi'>"
+            "<div class='cols'><section><h2>Name</h2><form method='post' action='/name'>"
+            "<label class='f'>Give each fogger its own<input name='name' maxlength='24' "
+            "required autocorrect='off' value='");
+  page += escapeHtml(nameInfo.name);
+  page += F("'></label><p class='dim'>Web address: http://");
+  page += slug;
+  page += F(".local<br>MQTT topics start with: ");
+  page += slug;
+  page += F("/</p><button class='go'>Save name</button></form></section>"
+            "<section><h2>Wi-Fi</h2><form method='post' action='/wifi'>"
             "<label class='f'>Network name (2.4 GHz)<input name='name' maxlength='32' "
             "required autocapitalize='none' autocorrect='off' value='");
   page += escapeHtml(wifi.name);
@@ -676,11 +858,29 @@ void handleWifiSave() {
     return;
   }
   sendMessage(200, F("Saved. Watch the fogger lights"),
-              F("Green: connected. Go back to your normal Wi-Fi and open "
-                "<a href='http://fogger.local'>http://fogger.local</a></p>"
-                "<p>Red: it didn't work. Join the hotspot again and check the "
+              "Green: connected. Go back to your normal Wi-Fi and open "
+              "<a href='http://" + slug + ".local'>http://" + slug + ".local</a></p>" +
+              F("<p>Red: it didn't work. Join the hotspot again and check the "
                 "name and password."));
   newWifi = true;
+}
+
+void handleNameSave() {
+  String name = server.arg("name");
+  name.trim();
+  if (name.length() < 1 || name.length() > 24) {
+    sendMessage(400, F("Not saved"), F("Name must be 1 to 24 characters"));
+    return;
+  }
+  stopMqtt();  // also makes loop() rejoin with the new name
+  if (!saveName(name)) {
+    sendMessage(500, F("Not saved"), F("Could not save, try again"));
+    return;
+  }
+  WiFi.hostname(slug);
+  if (state == ONLINE) startMdns();
+  sendMessage(200, F("Saved"), "The new address is <a href='http://" + slug +
+              ".local'>http://" + slug + ".local</a>. It can take a minute to work.");
 }
 
 void handleMqttSave() {
@@ -769,12 +969,13 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.setSleepMode(WIFI_NONE_SLEEP);
   WiFi.setAutoReconnect(true);
-  WiFi.hostname("fogger");
+  WiFi.hostname(slug);
 
   server.on("/", HTTP_GET, handlePage);
   server.on("/wifi", HTTP_GET, handleWifiPage);
   server.on("/wifi", HTTP_POST, handleWifiSave);
   server.on("/status", HTTP_GET, handleStatus);
+  server.on("/name", HTTP_POST, handleNameSave);
   server.on("/mqtt", HTTP_POST, handleMqttSave);
   server.on("/light", HTTP_POST, handleLight);
   server.on("/effect", HTTP_POST, handleEffect);
