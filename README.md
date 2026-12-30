@@ -7,6 +7,8 @@ the original remote did.
 ![Dashboard](docs/dashboard.png)
 
 - Web dashboard for fog bursts, colors, effects and brightness
+- Extra light effects, such as Rainbow, Storm and Halloween, with three speeds
+- Connection details: IP address, signal, reconnects, uptime and more
 - Wi-Fi status shown on the fogger's own lights
 - Setup hotspot when it can't reach your Wi-Fi
 - Optional MQTT
@@ -49,6 +51,17 @@ Change the hotspot password at the top of the sketch: the default is public.
 | Solid green | Connected |
 | Solid red | Not connected, setup hotspot is on |
 
+## Effects
+
+Jump, Gradual, Pulse and Strobe are built into the fogger. Rainbow, Ocean,
+Embers, Storm, Police, Party, Halloween and Christmas are played by the NodeMCU,
+which sends one color after another. Some of them flash.
+
+To add your own, write a list of steps in `fogger/fogger.ino` and add it to
+`EFFECTS`. It appears on the dashboard and in MQTT by itself. Sending a color
+takes about 0.2 seconds, so 0.3 seconds is the shortest step. Effects hold still
+during a fog burst.
+
 ## MQTT
 
 Set the broker's IP address on the Settings page.
@@ -56,7 +69,7 @@ Set the broker's IP address on the Settings page.
 | Topic | Message |
 |---|---|
 | `fogger/fog/set` | Milliseconds of fog, up to `5000`, or `OFF` |
-| `fogger/light/set` | A light button name, such as `Red` or `Strobe` |
+| `fogger/light/set` | A light or effect name, such as `Red`, `Strobe` or `Rainbow` |
 | `fogger/status` | `online` or `offline`, sent by the fogger |
 
 A burst always runs to its end, so `OFF` can't cut one short. Commands that

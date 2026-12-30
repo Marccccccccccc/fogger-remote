@@ -39,6 +39,11 @@ background:radial-gradient(circle at 50% 35%,#33414f,#202a34);box-shadow:0 0 46p
 .swatches [aria-pressed=true]{box-shadow:0 0 0 3px var(--panel),0 0 0 6px #fff}
 .row{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:20px}
 .row:last-child{margin-bottom:0}.row [aria-pressed=true]{background:var(--text);color:var(--bg);font-weight:600}
+[data-effect]{position:relative;overflow:hidden;padding-bottom:13px}
+[data-effect]::after{content:"";position:absolute;inset:auto 0 0;height:5px;background:var(--g)}
+.seg.three{grid-template-columns:repeat(3,1fr);margin:0}
+dl{display:grid;grid-template-columns:auto 1fr;gap:9px 16px;margin:0;font-size:15px}
+dt{color:var(--dim)}dd{margin:0;text-align:right;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #msg{min-height:24px;margin:12px 0 0;color:var(--bad)}
 label.f{display:block;margin-bottom:16px;color:var(--dim);font-size:14px}
 label.f input{display:block;width:100%;margin-top:6px;padding:11px 12px;font:16px system-ui,sans-serif;color:var(--text);background:var(--bg);border:1px solid #5a6a7a;border-radius:10px}
@@ -61,20 +66,32 @@ const char HOME_TOP[] PROGMEM = R"HTML(<header><h1>Fogger</h1><a href="/wifi">Se
 <section><h2>Lights<span class="dim" id="lightName"></span></h2>
 )HTML";
 
-const char HOME_END[] PROGMEM = R"HTML(</section></div><p id="msg" role="status"></p>
+const char HOME_EFFECTS[] PROGMEM = R"HTML(</section>
+<section><h2>Effects</h2><div class="row">
+)HTML";
+
+const char HOME_END[] PROGMEM = R"HTML(</div><h2>Speed</h2><fieldset class="seg three" id="speeds" aria-label="Effect speed">
+<label><input type="radio" name="s" value="1"><span>Slow</span></label>
+<label><input type="radio" name="s" value="2" checked><span>Normal</span></label>
+<label><input type="radio" name="s" value="3"><span>Fast</span></label></fieldset></section>
+<section><h2>Details</h2><dl id="info"></dl></section></div><p id="msg" role="status"></p>
 <script>
-const $=id=>document.getElementById(id),lights=[...document.querySelectorAll('[data-code]')];
+const $=id=>document.getElementById(id),lights=[...document.querySelectorAll('[data-code]')],effects=[...document.querySelectorAll('[data-effect]')];
 let busy=false;
 async function send(url){
   try{const r=await fetch(url,{method:'POST'});if(!r.ok)throw 0;$('msg').textContent='';return true}
   catch(e){$('msg').textContent="The fogger didn't answer. Check that you're on the same Wi-Fi.";return false}
 }
-function showLight(code){
+function showLight(code,effect=-1){
   let name='',lamp='';
   for(const b of lights){
     if(b.dataset.step)continue;
-    const on=+b.dataset.code===code;b.setAttribute('aria-pressed',on);
+    const on=+b.dataset.code===code;b.setAttribute('aria-pressed',on&&effect<0);
     if(on){name=': '+b.dataset.name;lamp=b.style.getPropertyValue('--c')}
+  }
+  for(const b of effects){
+    const on=+b.dataset.effect===effect;b.setAttribute('aria-pressed',on);
+    if(on)name=': '+b.dataset.name;
   }
   $('lightName').textContent=name;
   document.body.style.setProperty('--lamp',lamp||'#8fa3b5');
@@ -82,6 +99,10 @@ function showLight(code){
 for(const b of lights)b.onclick=async()=>{
   if(await send('/light?code='+b.dataset.code)&&!b.dataset.step)showLight(+b.dataset.code);
 };
+for(const b of effects)b.onclick=async()=>{
+  if(await send('/effect?n='+b.dataset.effect))showLight(0,+b.dataset.effect);
+};
+$('speeds').onchange=e=>send('/speed?v='+e.target.value);
 const chosen=()=>+document.querySelector('[name=t]:checked').value;
 const words=ms=>ms/1000+(ms===1000?' second':' seconds');
 $('times').onchange=()=>{if(!busy)$('fogTime').textContent=words(chosen())};
@@ -105,15 +126,30 @@ function setBusy(b){
   busy=b;for(const x of document.querySelectorAll('button'))x.disabled=b;
   if(!b){$('fogText').textContent='Fog';$('fogTime').textContent=words(chosen())}
 }
+function span(s){
+  const d=Math.floor(s/86400),h=Math.floor(s/3600)%24,m=Math.floor(s/60)%60;
+  return d?d+' d '+h+' h':h?h+' h '+m+' min':m?m+' min':Math.floor(s)+' s';
+}
+function showInfo(s){
+  const signal=s.rssi>-60?'strong':s.rssi>-70?'good':s.rssi>-80?'weak':'very weak',online=s.wifi==='online';
+  const rows=[['IP address',s.ip],['Wi-Fi signal',online?s.rssi+' dBm, '+signal:'none'],['Wi-Fi channel',s.channel],
+    ['Wi-Fi reconnects',Math.max(0,s.wifiJoins-1)],['Last Wi-Fi drop',s.lastDrop?span(s.uptime-s.lastDrop)+' ago':'none'],
+    ['Running for',span(s.uptime)],['Fog bursts',s.fogCount],['Total fog time',(s.fogMs/1000).toFixed(1)+' s']];
+  if(s.broker)rows.push(['MQTT broker',s.broker],['MQTT reconnects',Math.max(0,s.mqttJoins-1)],['Last MQTT command',s.lastCommand||'none']);
+  rows.push(['Free memory',(s.memory/1024).toFixed(1)+' KB'],['Last restart',s.restart],['MAC address',s.mac],['Sketch built',s.built]);
+  $('info').replaceChildren(...rows.flatMap(([k,v])=>{
+    const t=document.createElement('dt'),d=document.createElement('dd');t.textContent=k;d.textContent=v;return[t,d]}));
+}
 function pill(id,text,cls){$(id).textContent=text;$(id).className=cls}
 async function refresh(){
   if(busy||document.hidden)return;
   try{
     const s=await(await fetch('/status',{signal:AbortSignal.timeout(6000)})).json();
     if(busy)return;
-    pill('wifi',s.wifi==='online'?s.network+' ('+s.rssi+' dBm)':s.wifi==='hotspot'?'Setup hotspot':'Connecting to Wi-Fi',s.wifi==='online'?'ok':'');
+    pill('wifi',s.wifi==='online'?s.network:s.wifi==='hotspot'?'Setup hotspot':'Connecting to Wi-Fi',s.wifi==='online'?'ok':'');
     pill('mqtt','MQTT '+s.mqtt,s.mqtt==='connected'?'ok':s.mqtt==='off'?'':'bad');
-    showLight(s.light);
+    showLight(s.light,s.effect);showInfo(s);
+    document.querySelector('[name=s][value="'+s.speed+'"]').checked=true;
   }catch(e){if(!busy)pill('wifi','Fogger not responding','bad')}
 }
 refresh();setInterval(refresh,5000);

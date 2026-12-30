@@ -15,7 +15,7 @@
 //
 // MQTT (optional, off until a broker is set here or on the /wifi page):
 //   fogger/fog/set     milliseconds of fog, e.g. 2000 (5000 max), or OFF
-//   fogger/light/set   a light button's name, e.g. Red or Strobe
+//   fogger/light/set   a light or effect name, e.g. Red, Strobe or Rainbow
 //   fogger/status      online / offline, sent by the fogger
 
 #include <ESP8266WiFi.h>
@@ -83,6 +83,75 @@ const Button BUTTONS[] = {
   {0x12, "Dimmer", nullptr},         {0x11, "Brighter", nullptr},
   {0x24, "Light off", nullptr},
 };
+
+// ---- Effects ----
+// Played by this board, by sending one color after another. Each step is a
+// light code and how long to hold it in ms. Sending a code takes about 0.2 s,
+// so steps shorter than MIN_STEP_MS are not possible. To make your own, add a
+// list of steps and a line in EFFECTS.
+
+struct Step {
+  uint8_t code;
+  uint16_t ms;
+};
+
+const Step RAINBOW[] = {
+  {0x04, 1200}, {0x13, 1200}, {0x05, 1200}, {0x19, 1200}, {0x16, 1200},
+  {0x06, 1200}, {0x23, 1200}, {0x22, 1200}, {0x21, 1200}, {0x14, 1200},
+};
+const Step OCEAN[] = {
+  {0x15, 2500}, {0x06, 2000}, {0x16, 1500}, {0x19, 2000}, {0x16, 1500}, {0x06, 2000},
+};
+const Step EMBERS[] = {
+  {0x04, 1800}, {0x14, 400}, {0x04, 900}, {0x21, 500}, {0x04, 1400}, {0x24, 300},
+};
+const Step STORM[] = {
+  {0x15, 3500}, {0x16, 300}, {0x20, 2500}, {0x15, 4500}, {0x16, 300}, {0x24, 700},
+};
+const Step POLICE[] = {{0x04, 500}, {0x06, 500}};
+const Step PARTY[] = {
+  {0x04, 600}, {0x05, 600}, {0x06, 600}, {0x13, 600}, {0x21, 600}, {0x16, 600},
+  {0x22, 600}, {0x14, 600},
+};
+const Step HALLOWEEN[] = {
+  {0x22, 2200}, {0x05, 1400}, {0x22, 1600}, {0x04, 900}, {0x24, 400}, {0x05, 1200},
+};
+const Step CHRISTMAS[] = {{0x04, 1500}, {0x05, 1500}};
+
+struct Effect {
+  const char *name;
+  const Step *steps;
+  uint8_t count;
+  bool shuffle;  // random order and timing, for a less mechanical look
+};
+
+#define STEPS(list) list, sizeof(list) / sizeof(list[0])
+const Effect EFFECTS[] = {
+  {"Rainbow", STEPS(RAINBOW), false},     {"Ocean", STEPS(OCEAN), false},
+  {"Embers", STEPS(EMBERS), true},        {"Storm", STEPS(STORM), true},
+  {"Police", STEPS(POLICE), false},       {"Party", STEPS(PARTY), true},
+  {"Halloween", STEPS(HALLOWEEN), false}, {"Christmas", STEPS(CHRISTMAS), false},
+};
+const int EFFECT_COUNT = sizeof(EFFECTS) / sizeof(EFFECTS[0]);
+const unsigned long MIN_STEP_MS = 300;
+
+int effect = -1;  // index in EFFECTS, -1 = none playing
+int effectStep = 0;
+int effectSpeed = 2;  // 1 slow, 2 normal, 3 fast
+unsigned long effectStart = 0;  // when the current step began
+unsigned long effectHold = 0;   // and how long it lasts
+
+// Shown on the web page, counted since power-up
+unsigned long wifiJoins = 0;
+unsigned long mqttJoins = 0;
+unsigned long lastDropSeconds = 0;  // uptime when Wi-Fi last dropped, 0 = never
+unsigned long fogCount = 0;
+unsigned long fogTotalMs = 0;
+String lastCommand;
+
+unsigned long uptimeSeconds() {
+  return micros64() / 1000000;
+}
 
 uint8_t currentLight = 0;  // last color or effect sent, shown on the web page
 
@@ -196,6 +265,8 @@ void fogOff() {
 // Runs start to finish here, so a Wi-Fi drop can't leave the fog on
 void fogBurst(unsigned long ms) {
   if (ms > MAX_FOG_MS) ms = MAX_FOG_MS;
+  fogCount++;
+  fogTotalMs += ms;
   unsigned long start = millis();
   sendButton(FOG_ON, 4);
   while (millis() - start < ms) {
@@ -203,6 +274,37 @@ void fogBurst(unsigned long ms) {
     delay(5);
   }
   fogOff();
+}
+
+// ---- Playing effects ----
+
+void startEffect(int index) {
+  effect = index;
+  effectStep = -1;
+  effectHold = 0;  // first step right away
+}
+
+// A plain color or built-in effect replaces whatever is playing
+void pressLight(uint8_t code) {
+  if (code != DIMMER && code != BRIGHTER) effect = -1;
+  sendButton(code, 8);
+}
+
+void updateEffect() {
+  if (effect < 0 || millis() - effectStart < effectHold) return;
+  const Effect &e = EFFECTS[effect];
+  unsigned long percent = effectSpeed == 1 ? 200 : effectSpeed == 3 ? 60 : 100;
+  if (e.shuffle) {
+    // Any step but the one just shown
+    if (effectStep < 0) effectStep = random(e.count);
+    else effectStep = (effectStep + random(1, e.count)) % e.count;
+    percent = percent * random(60, 141) / 100;
+  } else {
+    effectStep = (effectStep + 1) % e.count;
+  }
+  effectStart = millis();
+  effectHold = max(e.steps[effectStep].ms * percent / 100, MIN_STEP_MS);
+  sendButton(e.steps[effectStep].code, 3);
 }
 
 // ---- MQTT ----
@@ -228,6 +330,8 @@ void onMqtt(char *topicChars, byte *payload, unsigned int length) {
   }
   Serial.printf("MQTT: %s = %s\n", topic.c_str(), value.c_str());
 
+  lastCommand = topic.substring(7) + " = " + value;
+
   if (topic == "fogger/fog/set") {
     long ms = value.toInt();
     if (ms > 0) fogBurst(ms < 300 ? 500 : ms);
@@ -235,9 +339,12 @@ void onMqtt(char *topicChars, byte *payload, unsigned int length) {
   } else if (topic == "fogger/light/set") {
     for (const Button &b : BUTTONS) {
       if (value.equalsIgnoreCase(b.name)) {
-        sendButton(b.code, 8);
+        pressLight(b.code);
         return;
       }
+    }
+    for (int i = 0; i < EFFECT_COUNT; i++) {
+      if (value.equalsIgnoreCase(EFFECTS[i].name)) startEffect(i);
     }
   }
 }
@@ -267,6 +374,7 @@ void updateMqtt() {
   if (mqtt.connect(id.c_str(), user, password, "fogger/status", 0, true, "offline")) {
     Serial.println("MQTT: connected");
     mqttJoined = millis();
+    mqttJoins++;
     mqtt.publish("fogger/status", "online", true);
     mqtt.subscribe("fogger/fog/set");
     mqtt.subscribe("fogger/light/set");
@@ -297,6 +405,7 @@ unsigned long lastOnline = 0;
 unsigned long lastRetry = 0;
 bool blinkOn = false;
 bool retrying = false;
+bool wasConnected = false;
 bool newWifi = false;  // set by the web page, acted on in loop()
 
 void startHotspot() {
@@ -311,6 +420,7 @@ void startHotspot() {
   state = HOTSPOT;
   retrying = false;
   lastRetry = millis();
+  effect = -1;  // keep the red visible
   sendButton(RED, 8);
 }
 
@@ -345,11 +455,18 @@ void startOnline() {
   state = ONLINE;
   lastOnline = millis();
   sendButton(GREEN, 8);
+  // After a dropout, show green for a moment before the effect carries on
+  effectStart = millis();
+  effectHold = 1500;
 }
 
 void updateWifi() {
   unsigned long now = millis();
   bool connected = WiFi.status() == WL_CONNECTED;
+
+  if (connected && !wasConnected) wifiJoins++;
+  if (!connected && wasConnected) lastDropSeconds = uptimeSeconds();
+  wasConnected = connected;
 
   if (newWifi) {
     newWifi = false;
@@ -439,6 +556,19 @@ String lightButton(int i) {
   return html;
 }
 
+// The strip under the name shows the effect's colors
+String effectButton(int i) {
+  const Effect &e = EFFECTS[i];
+  String colors;
+  for (int n = 0; n < e.count; n++) {
+    for (const Button &b : BUTTONS) {
+      if (b.code == e.steps[n].code && b.color) colors += "," + String(b.color);
+    }
+  }
+  return "<button data-effect='" + String(i) + "' data-name='" + e.name +
+         "' style='--g:linear-gradient(90deg" + colors + ")'>" + e.name + "</button>";
+}
+
 // Sent in pieces to save memory
 void handlePage() {
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
@@ -460,6 +590,10 @@ void handlePage() {
   }
   html.replace("data-code='36'", "class='wide' data-code='36'");  // Light off
   server.sendContent(html);
+  server.sendContent_P(HOME_EFFECTS);
+  html = "";
+  for (int i = 0; i < EFFECT_COUNT; i++) html += effectButton(i);
+  server.sendContent(html);
   server.sendContent_P(HOME_END);
   server.sendContent("");
 }
@@ -475,7 +609,22 @@ void handleStatus() {
   json += mqtt.connected() ? F("connected") : mqttInfo.host[0] ? F("not connected") : F("off");
   json += F("\",\"light\":");
   json += String(currentLight);
-  json += "}";
+  json += ",\"effect\":" + String(effect);
+  json += ",\"speed\":" + String(effectSpeed);
+  json += ",\"ip\":\"" + (state == HOTSPOT ? WiFi.softAPIP() : WiFi.localIP()).toString();
+  json += "\",\"mac\":\"" + WiFi.macAddress();
+  json += "\",\"channel\":" + String(WiFi.channel());
+  json += ",\"uptime\":" + String(uptimeSeconds());
+  json += ",\"wifiJoins\":" + String(wifiJoins);
+  json += ",\"lastDrop\":" + String(lastDropSeconds);
+  json += ",\"broker\":\"" + escapeJson(mqttInfo.host);
+  json += "\",\"mqttJoins\":" + String(mqttJoins);
+  json += ",\"lastCommand\":\"" + escapeJson(lastCommand.c_str());
+  json += "\",\"fogCount\":" + String(fogCount);
+  json += ",\"fogMs\":" + String(fogTotalMs);
+  json += ",\"memory\":" + String(ESP.getFreeHeap());
+  json += ",\"restart\":\"" + escapeJson(ESP.getResetReason().c_str());
+  json += "\",\"built\":\"" __DATE__ " " __TIME__ "\"}";
   server.sendHeader("Cache-Control", "no-store");
   server.send(200, "application/json", json);
 }
@@ -569,11 +718,26 @@ void handleLight() {
     if (b.code == code) {
       server.send(200, "text/plain", b.name);
       Serial.println(b.name);
-      sendButton(b.code, 8);
+      pressLight(b.code);
       return;
     }
   }
   server.send(400, "text/plain", "Unknown button");
+}
+
+void handleEffect() {
+  int index = server.hasArg("n") ? server.arg("n").toInt() : -1;
+  if (index < 0 || index >= EFFECT_COUNT) {
+    server.send(400, "text/plain", "Unknown effect");
+    return;
+  }
+  server.send(200, "text/plain", EFFECTS[index].name);
+  startEffect(index);
+}
+
+void handleSpeed() {
+  effectSpeed = constrain(server.arg("v").toInt(), 1, 3);
+  server.send(200, "text/plain", "Speed");
 }
 
 void handleFog() {
@@ -613,6 +777,8 @@ void setup() {
   server.on("/status", HTTP_GET, handleStatus);
   server.on("/mqtt", HTTP_POST, handleMqttSave);
   server.on("/light", HTTP_POST, handleLight);
+  server.on("/effect", HTTP_POST, handleEffect);
+  server.on("/speed", HTTP_POST, handleSpeed);
   server.on("/fog", HTTP_POST, handleFog);
   server.on("/fogoff", HTTP_POST, handleFogOff);
   server.onNotFound(handleNotFound);
@@ -629,5 +795,6 @@ void loop() {
   }
   if (state == HOTSPOT) dns.processNextRequest();
   server.handleClient();
+  if (state != CONNECTING) updateEffect();
   delay(2);
 }
