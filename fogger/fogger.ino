@@ -318,17 +318,27 @@ void setLine(bool on) {
   digitalWrite(DO_PIN, on != INVERTED ? HIGH : LOW);
 }
 
+// Wi-Fi interrupts could stretch a pulse and garble the code, so they are held
+// off except early in the low part, which leaves time to catch up
 void pulse(unsigned int highUs, unsigned int lowUs) {
+  noInterrupts();
   setLine(true);
   delayMicroseconds(highUs);
   setLine(false);
-  delayMicroseconds(lowUs);
+  unsigned long lowStart = micros();
+  interrupts();
+  delayMicroseconds(lowUs - 250);
+  noInterrupts();
+  while (micros() - lowStart < lowUs) {}
+  interrupts();
 }
 
 void endPulse() {
+  noInterrupts();
   setLine(true);
   delayMicroseconds(400);
   setLine(false);
+  interrupts();
   delay(12);  // also lets Wi-Fi run
 }
 
@@ -382,6 +392,8 @@ void fogBurst(unsigned long ms) {
 // Light presses wait here until loop() sends them. Quick presses replace each
 // other, so only the last color is sent.
 uint8_t nextLight = 0;  // 0 = nothing waiting
+unsigned long pressedAt = 0;
+const unsigned long SETTLE_MS = 100;  // let the web reply finish before sending
 int nextDim = 0;        // presses waiting: below 0 dimmer, above 0 brighter
 
 void startEffect(int index) {
@@ -394,6 +406,7 @@ void startEffect(int index) {
 
 // A plain color or built-in effect replaces whatever is playing
 void pressLight(uint8_t code) {
+  pressedAt = millis();
   if (code == DIMMER || code == BRIGHTER) {
     nextDim = constrain(nextDim + (code == BRIGHTER ? 1 : -1), -10, 10);
     return;
@@ -409,7 +422,7 @@ void pressLight(uint8_t code) {
 
 // Sends at most one press, once the fogger has had its quiet time
 void sendPresses() {
-  if (millis() - lastCodeEnd < QUIET_MS) return;
+  if (millis() - lastCodeEnd < QUIET_MS || millis() - pressedAt < SETTLE_MS) return;
   if (nextLight) {
     uint8_t code = nextLight;
     nextLight = 0;
