@@ -362,6 +362,7 @@ void sendButton(uint8_t button, int repeats) {
     }
     endPulse();
   }
+  endPulse();  // a second ending, in case the fogger missed the first
   lastCodeEnd = millis();
 }
 
