@@ -310,7 +310,7 @@ bool saveMqtt(const String &host, uint16_t port, const String &user,
 // pause between them
 const unsigned long QUIET_MS = 250;
 // How many times to send each light code. Raise it if some presses are missed.
-const int LIGHT_REPEATS = 1;
+const int LIGHT_REPEATS = 3;
 uint8_t lastCode = 0;
 unsigned long lastCodeEnd = 0;
 
