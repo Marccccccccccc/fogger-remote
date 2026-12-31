@@ -354,6 +354,10 @@ void sendButton(uint8_t button, int repeats) {
   lastCode = button;
   uint8_t check = ~button;
   uint32_t code = 0xA7FC0000UL | ((uint32_t)button << 8) | check;
+  // The same command for an Arduino Nano on D4, if one is connected. See fogger_nano
+  const uint8_t message[] = {0xA5, button, (uint8_t)repeats,
+                             (uint8_t)(0xA5 ^ button ^ repeats ^ 0xFF)};
+  Serial1.write(message, sizeof(message));
   endPulse();  // sync
   for (int n = 0; n < repeats; n++) {
     for (int i = 31; i >= 0; i--) {
@@ -1153,6 +1157,7 @@ void setup() {
   pinMode(DO_PIN, OUTPUT);
   setLine(false);
   Serial.begin(9600);
+  Serial1.begin(9600);  // D4, to the optional Nano
   delay(2000);  // let the fogger's board start up
   Serial.println();
   fogOff();

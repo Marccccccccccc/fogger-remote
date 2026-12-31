@@ -31,6 +31,21 @@ fogger. Don't leave it running unattended.
 | DO | D1 |
 | +5V | VIN |
 
+### With an Arduino Nano
+
+If the fogger misses codes, a Nano can send them at 5V with steadier timing.
+Upload `fogger_nano/fogger_nano.ino` to it, and wire:
+
+| From | To |
+|---|---|
+| ESP D4 | Nano D2 |
+| ESP GND | Nano GND |
+| Nano D3 | Fogger DO |
+| Nano 5V | Fogger +5V |
+| Nano GND | Fogger GND |
+
+Power the ESP from its own USB charger, with nothing on D1 or VIN.
+
 ## Install
 
 1. In the Arduino IDE, install the **esp8266** board package.
