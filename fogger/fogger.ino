@@ -56,6 +56,7 @@ const char *MQTT_PASSWORD = "";
 const bool INVERTED = false;
 
 const int DO_PIN = 5;  // D1
+const int NANO_PIN = 14;  // D5, serial to the optional Nano. Not D4: held low, it stops the ESP booting
 const unsigned long MAX_FOG_MS = 5000;
 
 const unsigned long CONNECT_MS = 30000;  // give up and open the hotspot
@@ -342,6 +343,18 @@ void endPulse() {
   delay(12);  // also lets Wi-Fi run
 }
 
+// One byte at 9600 baud
+void sendToNano(uint8_t value) {
+  unsigned int bits = 0x200 | (value << 1);  // start bit, 8 data bits, stop bit
+  noInterrupts();
+  unsigned long start = micros();
+  for (int i = 0; i < 10; i++) {
+    digitalWrite(NANO_PIN, (bits >> i) & 1);
+    while (micros() - start < (i + 1) * 104UL) {}
+  }
+  interrupts();
+}
+
 // Each repeat takes about 64 ms
 void sendButton(uint8_t button, int repeats) {
   if (button != FOG_ON && button != FOG_OFF && button != DIMMER && button != BRIGHTER) {
@@ -354,10 +367,10 @@ void sendButton(uint8_t button, int repeats) {
   lastCode = button;
   uint8_t check = ~button;
   uint32_t code = 0xA7FC0000UL | ((uint32_t)button << 8) | check;
-  // The same command for an Arduino Nano on D4, if one is connected. See fogger_nano
+  // The same command for an Arduino Nano on D5, if one is connected. See fogger_nano
   const uint8_t message[] = {0xA5, button, (uint8_t)repeats,
                              (uint8_t)(0xA5 ^ button ^ repeats ^ 0xFF)};
-  Serial1.write(message, sizeof(message));
+  for (uint8_t b : message) sendToNano(b);
   endPulse();  // sync
   for (int n = 0; n < repeats; n++) {
     for (int i = 31; i >= 0; i--) {
@@ -1153,11 +1166,12 @@ void handleFogOff() {
 }
 
 void setup() {
+  digitalWrite(NANO_PIN, HIGH);  // idle
+  pinMode(NANO_PIN, OUTPUT);
   setLine(false);
   pinMode(DO_PIN, OUTPUT);
   setLine(false);
   Serial.begin(9600);
-  Serial1.begin(9600);  // D4, to the optional Nano
   delay(2000);  // let the fogger's board start up
   Serial.println();
   fogOff();

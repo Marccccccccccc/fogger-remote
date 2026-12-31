@@ -1,7 +1,7 @@
 // Optional Arduino Nano between the ESP8266 and the fogger.
 // The ESP says which code to send, the Nano sends it with 5V and exact timing.
 //
-//   ESP D4  -> Nano D2   (through 1k if you have one)
+//   ESP D5  -> Nano D2   (through 1k if you have one)
 //   ESP GND -> Nano GND
 //   Nano D3 -> fogger DO
 //   Nano 5V -> fogger +5V

@@ -38,7 +38,7 @@ Upload `fogger_nano/fogger_nano.ino` to it, and wire:
 
 | From | To |
 |---|---|
-| ESP D4 | Nano D2 |
+| ESP D5 | Nano D2 |
 | ESP GND | Nano GND |
 | Nano D3 | Fogger DO |
 | Nano 5V | Fogger +5V |
