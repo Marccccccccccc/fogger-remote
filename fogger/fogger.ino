@@ -95,8 +95,8 @@ const Button BUTTONS[] = {
 
 // ---- Effects ----
 // Played by this board, by sending one color after another. Each step is a
-// light code and how long to hold it in ms. Sending a code takes about 0.2 s,
-// so steps shorter than MIN_STEP_MS are not possible. To make your own, add a
+// light code and how long to hold it in ms. Sending a code and the quiet time
+// after it take about 0.45 s, so shorter steps are stretched to MIN_STEP_MS. To make your own, add a
 // list of steps and a line in EFFECTS.
 
 struct Step {
@@ -142,7 +142,7 @@ const Effect EFFECTS[] = {
   {"Halloween", STEPS(HALLOWEEN), false}, {"Christmas", STEPS(CHRISTMAS), false},
 };
 const int EFFECT_COUNT = sizeof(EFFECTS) / sizeof(EFFECTS[0]);
-const unsigned long MIN_STEP_MS = 300;
+const unsigned long MIN_STEP_MS = 450;
 
 int effect = -1;  // index in EFFECTS, -1 = none playing
 int effectStep = 0;
@@ -306,6 +306,14 @@ bool saveMqtt(const String &host, uint16_t port, const String &user,
 
 // ---- Fogger signal ----
 
+// The fogger can freeze until it is unplugged if different codes arrive with no
+// pause between them
+const unsigned long QUIET_MS = 250;
+// How many times to send each light code. Raise it if some presses are missed.
+const int LIGHT_REPEATS = 1;
+uint8_t lastCode = 0;
+unsigned long lastCodeEnd = 0;
+
 void setLine(bool on) {
   digitalWrite(DO_PIN, on != INVERTED ? HIGH : LOW);
 }
@@ -329,6 +337,11 @@ void sendButton(uint8_t button, int repeats) {
   if (button != FOG_ON && button != FOG_OFF && button != DIMMER && button != BRIGHTER) {
     currentLight = button;
   }
+  if (button != lastCode) {
+    unsigned long quiet = millis() - lastCodeEnd;
+    if (quiet < QUIET_MS) delay(QUIET_MS - quiet);
+  }
+  lastCode = button;
   uint8_t check = ~button;
   uint32_t code = 0xA7FC0000UL | ((uint32_t)button << 8) | check;
   endPulse();  // sync
@@ -339,6 +352,7 @@ void sendButton(uint8_t button, int repeats) {
     }
     endPulse();
   }
+  lastCodeEnd = millis();
 }
 
 void fogOff() {
@@ -365,7 +379,13 @@ void fogBurst(unsigned long ms) {
 
 // ---- Playing effects ----
 
+// Light presses wait here until loop() sends them. Quick presses replace each
+// other, so only the last color is sent.
+uint8_t nextLight = 0;  // 0 = nothing waiting
+int nextDim = 0;        // presses waiting: below 0 dimmer, above 0 brighter
+
 void startEffect(int index) {
+  nextLight = 0;
   effect = index;
   lastEffect = index;
   effectStep = -1;
@@ -374,14 +394,31 @@ void startEffect(int index) {
 
 // A plain color or built-in effect replaces whatever is playing
 void pressLight(uint8_t code) {
-  if (code != DIMMER && code != BRIGHTER) {
-    effect = -1;
-    if (code != LIGHT_OFF) {
-      lastColor = code;
-      lastEffect = -1;
-    }
+  if (code == DIMMER || code == BRIGHTER) {
+    nextDim = constrain(nextDim + (code == BRIGHTER ? 1 : -1), -10, 10);
+    return;
   }
-  sendButton(code, 8);
+  effect = -1;
+  nextLight = code;
+  currentLight = code;
+  if (code != LIGHT_OFF) {
+    lastColor = code;
+    lastEffect = -1;
+  }
+}
+
+// Sends at most one press, once the fogger has had its quiet time
+void sendPresses() {
+  if (millis() - lastCodeEnd < QUIET_MS) return;
+  if (nextLight) {
+    uint8_t code = nextLight;
+    nextLight = 0;
+    sendButton(code, LIGHT_REPEATS);
+  } else if (nextDim) {
+    uint8_t code = nextDim > 0 ? BRIGHTER : DIMMER;
+    nextDim += nextDim > 0 ? -1 : 1;
+    sendButton(code, LIGHT_REPEATS);
+  }
 }
 
 bool lightIsOn() {
@@ -416,7 +453,7 @@ void updateEffect() {
   }
   effectStart = millis();
   effectHold = max(e.steps[effectStep].ms * percent / 100, MIN_STEP_MS);
-  sendButton(e.steps[effectStep].code, 3);
+  sendButton(e.steps[effectStep].code, LIGHT_REPEATS);
 }
 
 // ---- MQTT ----
@@ -700,7 +737,7 @@ void startHotspot() {
   retrying = false;
   lastRetry = millis();
   effect = -1;  // keep the red visible
-  sendButton(RED, 8);
+  sendButton(RED, LIGHT_REPEATS);
 }
 
 void startConnecting() {
@@ -718,7 +755,7 @@ void startConnecting() {
   state = CONNECTING;
   stateStart = millis();
   blinkOn = true;
-  sendButton(BLUE, 8);
+  sendButton(BLUE, LIGHT_REPEATS);
   lastBlink = millis();
 }
 
@@ -737,7 +774,7 @@ void startOnline() {
   Serial.println(WiFi.localIP());
   state = ONLINE;
   lastOnline = millis();
-  sendButton(GREEN, 8);
+  sendButton(GREEN, LIGHT_REPEATS);
   // After a dropout, show green for a moment before the effect carries on
   effectStart = millis();
   effectHold = 1500;
@@ -767,7 +804,7 @@ void updateWifi() {
       } else if (now - lastBlink > BLINK_MS) {
         lastBlink = now;
         blinkOn = !blinkOn;
-        sendButton(blinkOn ? BLUE : LIGHT_OFF, 3);
+        sendButton(blinkOn ? BLUE : LIGHT_OFF, LIGHT_REPEATS);
       }
       break;
 
@@ -1139,6 +1176,7 @@ void loop() {
   }
   if (state == HOTSPOT) dns.processNextRequest();
   server.handleClient();
+  sendPresses();
   if (state != CONNECTING) updateEffect();
   delay(2);
 }

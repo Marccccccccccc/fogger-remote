@@ -59,8 +59,9 @@ Embers, Storm, Police, Party, Halloween and Christmas are played by the NodeMCU,
 which sends one color after another. Some of them flash.
 
 To add your own, write a list of steps in `fogger/fogger.ino` and add it to
-`EFFECTS`. It appears on the dashboard and in MQTT by itself. Sending a color
-takes about 0.2 seconds, so 0.3 seconds is the shortest step. Effects hold still
+`EFFECTS`. It appears on the dashboard and in MQTT by itself. The
+fogger can freeze if codes arrive too quickly, so 0.45 seconds is the shortest
+step. Effects hold still
 during a fog burst.
 
 ## Name
